@@ -62,7 +62,8 @@ class BudgetUpdater:
     
     def update_income(self, date_from: str = None, date_to: str = None,
                       input_file: str = None, output_dir: str = None,
-                      s3_folder: str = None, version: str = None) -> dict:
+                      s3_folder: str = None, version: str = None,
+                      overwrite: bool = False) -> dict:
         """Update income data"""
         if output_dir is None:
             output_dir = os.path.join(self.config.data_dir, "processed")
@@ -85,7 +86,8 @@ class BudgetUpdater:
         print(f"[Merge] Merging with existing data ({len(old_df) if old_df is not None else 0} rows)...", flush=True)
         merged_df = self.storage.merge_data(
             old_df, new_df,
-            subset=["year", "month", "income_level", "income_part", "object_name"]
+            subset=["year", "month", "income_level", "income_part", "object_name"],
+            keep="last" if overwrite else "first"
         )
         print(f"[Merge] Done: {len(merged_df)} rows total", flush=True)
 
@@ -114,7 +116,8 @@ class BudgetUpdater:
     
     def update_expense(self, date_from: str = None, date_to: str = None,
                        input_file: str = None, output_dir: str = None,
-                       s3_folder: str = None, version: str = None) -> dict:
+                       s3_folder: str = None, version: str = None,
+                       overwrite: bool = False) -> dict:
         """Update expense data"""
         if output_dir is None:
             output_dir = os.path.join(self.config.data_dir, "processed")
@@ -137,7 +140,8 @@ class BudgetUpdater:
         print(f"[Merge] Merging with existing data ({len(old_df) if old_df is not None else 0} rows)...", flush=True)
         merged_df = self.storage.merge_data(
             old_df, new_df,
-            subset=["year", "month", "expense_level", "expense_part", "object_name"]
+            subset=["year", "month", "expense_level", "expense_part", "object_name"],
+            keep="last" if overwrite else "first"
         )
         print(f"[Merge] Done: {len(merged_df)} rows total", flush=True)
         # Apply expense_level fixes to all data (including previously gathered)
@@ -167,19 +171,21 @@ class BudgetUpdater:
         }
     
     def update_all(self, date_from: str = None, date_to: str = None,
-                   output_dir: str = None, s3_folder: str = None, 
-                   version: str = None) -> dict:
+                   output_dir: str = None, s3_folder: str = None,
+                   version: str = None, overwrite: bool = False) -> dict:
         """Update both income and expense data"""
         ver = version or self._get_version()
-        
+
         income_result = self.update_income(
             date_from=date_from, date_to=date_to,
-            output_dir=output_dir, s3_folder=s3_folder, version=ver
+            output_dir=output_dir, s3_folder=s3_folder, version=ver,
+            overwrite=overwrite
         )
-        
+
         expense_result = self.update_expense(
             date_from=date_from, date_to=date_to,
-            output_dir=output_dir, s3_folder=s3_folder, version=ver
+            output_dir=output_dir, s3_folder=s3_folder, version=ver,
+            overwrite=overwrite
         )
         
         return {
@@ -201,7 +207,10 @@ def main():
     parser.add_argument("--s3-folder", type=str, help="S3 folder for upload")
     parser.add_argument("--version", type=str, help="Version string for S3 upload")
     parser.add_argument("--data-dir", type=str, default="data", help="Base data directory")
-    
+    parser.add_argument("--overwrite", action="store_true",
+                        help="Overwrite already-collected rows with freshly downloaded "
+                             "values on key collision (default: keep existing rows)")
+
     args = parser.parse_args()
     
     updater = BudgetUpdater(data_dir=args.data_dir)
@@ -210,19 +219,21 @@ def main():
         result = updater.update_income(
             date_from=args.date_from, date_to=args.date_to,
             input_file=args.input, output_dir=args.output_dir,
-            s3_folder=args.s3_folder, version=args.version
+            s3_folder=args.s3_folder, version=args.version,
+            overwrite=args.overwrite
         )
     elif args.type == "expense":
         result = updater.update_expense(
             date_from=args.date_from, date_to=args.date_to,
             input_file=args.input, output_dir=args.output_dir,
-            s3_folder=args.s3_folder, version=args.version
+            s3_folder=args.s3_folder, version=args.version,
+            overwrite=args.overwrite
         )
     else:
         result = updater.update_all(
             date_from=args.date_from, date_to=args.date_to,
             output_dir=args.output_dir, s3_folder=args.s3_folder,
-            version=args.version
+            version=args.version, overwrite=args.overwrite
         )
     
     print(f"\nResult: {result}")

@@ -135,11 +135,21 @@ class StorageManager:
         return s3_key
     
     def merge_data(self, old_df: Optional[pd.DataFrame], new_df: pd.DataFrame,
-                   subset: Optional[list] = None) -> pd.DataFrame:
-        """Merge old and new dataframes, removing duplicates"""
+                   subset: Optional[list] = None, keep: str = "first") -> pd.DataFrame:
+        """Merge old and new dataframes, removing duplicates.
+
+        keep="first" preserves existing rows on key collision (default, safe for
+        monthly appends). keep="last" lets freshly downloaded rows overwrite
+        previously collected ones with the same key (use with --overwrite to
+        refresh revised figures).
+        """
         if old_df is None:
-            return new_df.sort_values(["year", "month"]).drop_duplicates(subset=subset)
-        return pd.concat([old_df, new_df]).sort_values(["year", "month"]).drop_duplicates(subset=subset)
+            merged = new_df
+        else:
+            merged = pd.concat([old_df, new_df])
+        # Deduplicate before sorting so old->new row order (which keep relies on)
+        # is preserved; sort_values is not guaranteed stable.
+        return merged.drop_duplicates(subset=subset, keep=keep).sort_values(["year", "month"])
     
     def get_existing_dates(self, df: pd.DataFrame) -> list:
         """Get list of existing year-month combinations"""

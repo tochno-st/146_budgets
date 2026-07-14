@@ -23,6 +23,11 @@ on:
         description: 'End date (YYYY-MM), leave empty for latest'
         required: false
         type: string
+      overwrite:
+        description: 'Overwrite already-collected months with freshly downloaded values (use with date_from to refresh revised figures)'
+        required: false
+        default: false
+        type: boolean
 
 env:
   PYTHON_VERSION: '3.11'
@@ -101,7 +106,11 @@ jobs:
           if [ -n "${{ github.event.inputs.date_to }}" ]; then
             ARGS="$ARGS --date-to ${{ github.event.inputs.date_to }}"
           fi
-          
+
+          if [ "${{ github.event.inputs.overwrite }}" = "true" ]; then
+            ARGS="$ARGS --overwrite"
+          fi
+
           # Add S3 upload if configured
           if [ -n "$S3_BUCKET" ]; then
             ARGS="$ARGS --s3-folder FinKazna/data_budgets_146"
