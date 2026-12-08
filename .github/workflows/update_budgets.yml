@@ -56,6 +56,45 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
+      - name: Ensure GitHub CLI is installed
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if command -v gh >/dev/null 2>&1; then
+            gh --version
+            exit 0
+          fi
+
+          INSTALL_DIR="$HOME/.local/gh"
+          if [ -x "$INSTALL_DIR/bin/gh" ]; then
+            echo "$INSTALL_DIR/bin" >> "$GITHUB_PATH"
+            "$INSTALL_DIR/bin/gh" --version
+            exit 0
+          fi
+
+          case "$(uname -m)" in
+            x86_64|amd64) ARCH=amd64 ;;
+            aarch64|arm64) ARCH=arm64 ;;
+            armv7l|armv6l) ARCH=armv6 ;;
+            *) echo "Unsupported architecture: $(uname -m)"; exit 1 ;;
+          esac
+
+          GH_VERSION=$(curl -fsSL -H "Authorization: Bearer $GH_TOKEN" \
+            https://api.github.com/repos/cli/cli/releases/latest \
+            | grep -m1 '"tag_name"' | sed -E 's/.*"v([^"]+)".*/\1/')
+          echo "Installing gh ${GH_VERSION} (${ARCH}) to ${INSTALL_DIR}"
+
+          TMP=$(mktemp -d)
+          curl -fsSL "https://github.com/cli/cli/releases/download/v${GH_VERSION}/gh_${GH_VERSION}_linux_${ARCH}.tar.gz" \
+            | tar -xz -C "$TMP"
+          rm -rf "$INSTALL_DIR"
+          mkdir -p "$(dirname "$INSTALL_DIR")"
+          mv "$TMP/gh_${GH_VERSION}_linux_${ARCH}" "$INSTALL_DIR"
+          rm -rf "$TMP"
+
+          echo "$INSTALL_DIR/bin" >> "$GITHUB_PATH"
+          "$INSTALL_DIR/bin/gh" --version
+
       - name: Download existing data from latest release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
