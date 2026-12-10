@@ -38,7 +38,12 @@ jobs:
     timeout-minutes: 1440
     permissions:
       contents: write
-    
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      released: ${{ steps.release.outputs.released }}
+      summary: ${{ steps.summary.outputs.summary }}
+      error_tail: ${{ steps.error_tail.outputs.error_tail }}
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -132,11 +137,14 @@ jobs:
           S3_ENDPOINT_URL: ${{ secrets.S3_ENDPOINT_URL }}
           S3_REGION: ${{ secrets.S3_REGION }}
         run: |
+          # Fail the step if the updater fails (tee would otherwise mask the exit code)
+          set -o pipefail
           cd src
-          
+
           # Build command arguments
           ARGS="--type ${{ github.event.inputs.data_type || 'all' }}"
           ARGS="$ARGS --output-dir ../data/processed"
+          ARGS="$ARGS --summary-file ../updater_summary.json"
           
           if [ -n "${{ github.event.inputs.date_from }}" ]; then
             ARGS="$ARGS --date-from ${{ github.event.inputs.date_from }}"
@@ -170,6 +178,14 @@ jobs:
             echo "added_months=" >> $GITHUB_OUTPUT
           fi
       
+      - name: Export run summary
+        id: summary
+        if: always()
+        run: |
+          if [ -f updater_summary.json ]; then
+            echo "summary=$(python -c 'import json;print(json.dumps(json.load(open("updater_summary.json")),ensure_ascii=False))')" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Generate version tag
         id: version
         env:
@@ -193,6 +209,7 @@ jobs:
           echo "Generated version: $VERSION"
       
       - name: Create Release
+        id: release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -211,6 +228,7 @@ jobs:
               --title "Budget Data ${{ steps.version.outputs.version }}" \
               --notes "$NOTES" \
               --latest
+            echo "released=true" >> "$GITHUB_OUTPUT"
           else
             echo "No new data files to release"
           fi
@@ -225,3 +243,146 @@ jobs:
             data/processed/data_budget_*_xlsx.zip
           retention-days: 30
 
+      - name: Capture error log tail
+        id: error_tail
+        if: failure()
+        run: |
+          if [ -f updater_output.txt ]; then
+            {
+              echo "error_tail<<__EOF__"
+              tail -n 15 updater_output.txt | cut -c1-300
+              echo "__EOF__"
+            } >> "$GITHUB_OUTPUT"
+          fi
+
+  notify:
+    needs: update-data
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+    steps:
+      - name: Send Telegram notification
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RESULT: ${{ needs.update-data.result }}
+          VERSION: ${{ needs.update-data.outputs.version }}
+          RELEASED: ${{ needs.update-data.outputs.released }}
+          SUMMARY: ${{ needs.update-data.outputs.summary }}
+          ERROR_TAIL: ${{ needs.update-data.outputs.error_tail }}
+          EVENT: ${{ github.event_name }}
+          IN_TYPE: ${{ github.event.inputs.data_type }}
+          IN_FROM: ${{ github.event.inputs.date_from }}
+          IN_TO: ${{ github.event.inputs.date_to }}
+          IN_OVERWRITE: ${{ github.event.inputs.overwrite }}
+          ACTOR: ${{ github.actor }}
+          REPO: ${{ github.repository }}
+          SERVER_URL: ${{ github.server_url }}
+          RUN_ID: ${{ github.run_id }}
+        shell: python
+        run: |
+          import html, json, os, urllib.parse, urllib.request
+          from datetime import datetime, timezone
+
+          env = os.environ.get
+          token, chat_id = env("TELEGRAM_BOT_TOKEN"), env("TELEGRAM_CHAT_ID")
+          if not token or not chat_id:
+              print("TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID not set, skipping notification")
+              raise SystemExit(0)
+
+          e = lambda v: html.escape(str(v))
+          repo, run_id = env("REPO"), env("RUN_ID")
+          run_url = f"{env('SERVER_URL')}/{repo}/actions/runs/{run_id}"
+          result = env("RESULT") or "unknown"
+
+          # Run timing and failed steps from the GitHub API
+          duration, failed_steps = None, []
+          try:
+              def api(path):
+                  req = urllib.request.Request(
+                      f"https://api.github.com/repos/{repo}/actions/runs/{run_id}{path}",
+                      headers={"Authorization": f"Bearer {env('GH_TOKEN')}",
+                               "Accept": "application/vnd.github+json"})
+                  with urllib.request.urlopen(req, timeout=30) as r:
+                      return json.load(r)
+              run = api("")
+              started = datetime.fromisoformat(run["run_started_at"].replace("Z", "+00:00"))
+              secs = max(0, int((datetime.now(timezone.utc) - started).total_seconds()))
+              duration = f"{secs // 3600} ч {secs % 3600 // 60} мин" if secs >= 3600 else f"{secs // 60} мин {secs % 60} с"
+              for job in api("/jobs?per_page=100")["jobs"]:
+                  for st in job.get("steps") or []:
+                      if st.get("conclusion") in ("failure", "cancelled", "timed_out"):
+                          failed_steps.append(f"{job['name']} → {st['name']} ({st['conclusion']})")
+          except Exception as ex:
+              print(f"GitHub API error: {ex}")
+
+          head = {
+              "success": "✅ <b>Обновление бюджетных данных: успешно</b>",
+              "failure": "❌ <b>Обновление бюджетных данных: ошибка</b>",
+              "cancelled": "⚠️ <b>Обновление бюджетных данных: отменено</b>",
+          }.get(result, f"❓ <b>Обновление бюджетных данных: {e(result)}</b>")
+          lines = [head, ""]
+
+          if env("EVENT") == "workflow_dispatch":
+              params = [f"тип: {env('IN_TYPE') or 'all'}"]
+              if env("IN_FROM"): params.append(f"с {env('IN_FROM')}")
+              if env("IN_TO"): params.append(f"по {env('IN_TO')}")
+              if env("IN_OVERWRITE") == "true": params.append("перезапись")
+              lines.append(f"Запуск: вручную ({e(env('ACTOR'))}), " + e(", ".join(params)))
+          else:
+              lines.append("Запуск: по расписанию")
+          if duration:
+              lines.append(f"Длительность: {duration}")
+
+          summary = {}
+          try:
+              summary = json.loads(env("SUMMARY") or "{}")
+          except ValueError:
+              pass
+
+          def period(p):
+              return f"{p['from']} — {p['to']}" if p else "—"
+
+          titles = {"income": "Доходы", "expense": "Расходы"}
+          for key in ("income", "expense"):
+              part = summary.get(key)
+              if not part:
+                  continue
+              lines += ["", f"<b>{titles[key]}</b>"]
+              if part.get("status") == "updated":
+                  lines.append(f"• добавлено строк: {part.get('rows_added', 0):,}".replace(",", " "))
+                  lines.append(f"• добавленный период: {period(part.get('added_period'))}")
+                  lines.append(f"• всего строк: {part.get('rows_before', 0):,} → {part.get('total_rows', 0):,}".replace(",", " "))
+                  lines.append(f"• весь период: {period(part.get('full_period'))}")
+              else:
+                  lines.append("• новых данных нет")
+                  if part.get("full_period"):
+                      lines.append(f"• данные есть за: {period(part.get('full_period'))}")
+
+          if result == "success":
+              version = env("VERSION")
+              if env("RELEASED") == "true" and version:
+                  tag_url = f"{env('SERVER_URL')}/{repo}/releases/tag/{urllib.parse.quote(version)}"
+                  lines += ["", f"Релиз: <a href=\"{e(tag_url)}\">{e(version)}</a>"]
+              else:
+                  lines += ["", "Релиз не создавался (нет новых файлов)"]
+          else:
+              if failed_steps:
+                  lines += ["", "<b>Упавшие шаги:</b>"] + [f"• {e(s)}" for s in failed_steps]
+              tail = (env("ERROR_TAIL") or "").strip()
+              if tail:
+                  lines += ["", "<b>Последние строки лога:</b>", f"<pre>{e(tail[-2500:])}</pre>"]
+
+          lines += ["", f"<a href=\"{e(run_url)}\">Открыть запуск в GitHub Actions</a>"]
+          text = "\n".join(lines)[:4096]
+
+          data = urllib.parse.urlencode({
+              "chat_id": chat_id, "text": text, "parse_mode": "HTML",
+              "disable_web_page_preview": "true",
+          }).encode()
+          with urllib.request.urlopen(
+                  f"https://api.telegram.org/bot{token}/sendMessage", data=data, timeout=30) as r:
+              print(r.read().decode())

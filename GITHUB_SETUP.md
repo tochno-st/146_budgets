@@ -45,6 +45,17 @@ git push -u origin main
 - `S3_ENDPOINT_URL`: `https://your-minio-server.com`
 - `S3_REGION`: `us-east-1`
 
+### Уведомления в Telegram
+
+После каждого запуска workflow job `notify` (на обычном раннере `ubuntu-latest`) отправляет в Telegram статус: успех со сводкой (добавленные строки и периоды по доходам/расходам, ссылка на релиз) или ошибку (упавшие шаги, хвост лога). Если секреты не заданы, уведомление пропускается.
+
+| Название | Описание |
+|----------|----------|
+| `TELEGRAM_BOT_TOKEN` | Токен бота от [@BotFather](https://t.me/BotFather) |
+| `TELEGRAM_CHAT_ID` | ID чата/канала (бот должен быть добавлен в чат; для канала — администратором) |
+
+ID чата можно узнать, написав боту сообщение и открыв `https://api.telegram.org/bot<TOKEN>/getUpdates`.
+
 ## 3. Включение GitHub Actions
 
 1. Перейдите в **Actions** в репозитории

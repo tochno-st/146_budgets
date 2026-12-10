@@ -1,5 +1,6 @@
 import os
 import re
+import json
 import glob
 import argparse
 from datetime import datetime
@@ -11,6 +12,15 @@ from .storage import StorageManager
 from .income import IncomeLoader
 from .expense import ExpenseLoader
 from .normalizer import DataNormalizer
+
+
+def _period(df) -> Optional[dict]:
+    """Return first/last YYYY-MM present in a dataframe with year/month columns"""
+    if df is None or df.empty or not {"year", "month"}.issubset(df.columns):
+        return None
+    ym = df["year"].astype(int) * 100 + df["month"].astype(int)
+    lo, hi = int(ym.min()), int(ym.max())
+    return {"from": f"{lo // 100}-{lo % 100:02d}", "to": f"{hi // 100}-{hi % 100:02d}"}
 
 
 class BudgetUpdater:
@@ -81,7 +91,9 @@ class BudgetUpdater:
         
         if new_df.empty:
             print("No new income data to add")
-            return {"status": "no_update", "files": []}
+            return {"status": "no_update", "files": [],
+                    "total_rows": len(old_df) if old_df is not None else 0,
+                    "full_period": _period(old_df)}
         
         print(f"[Merge] Merging with existing data ({len(old_df) if old_df is not None else 0} rows)...", flush=True)
         merged_df = self.storage.merge_data(
@@ -111,7 +123,10 @@ class BudgetUpdater:
             "files": saved_files,
             "zip_files": zip_files,
             "rows_added": len(new_df),
-            "total_rows": len(merged_df)
+            "total_rows": len(merged_df),
+            "rows_before": len(old_df) if old_df is not None else 0,
+            "added_period": _period(new_df),
+            "full_period": _period(merged_df),
         }
     
     def update_expense(self, date_from: str = None, date_to: str = None,
@@ -135,7 +150,9 @@ class BudgetUpdater:
         
         if new_df.empty:
             print("No new expense data to add")
-            return {"status": "no_update", "files": []}
+            return {"status": "no_update", "files": [],
+                    "total_rows": len(old_df) if old_df is not None else 0,
+                    "full_period": _period(old_df)}
         
         print(f"[Merge] Merging with existing data ({len(old_df) if old_df is not None else 0} rows)...", flush=True)
         merged_df = self.storage.merge_data(
@@ -167,7 +184,10 @@ class BudgetUpdater:
             "files": saved_files,
             "zip_files": zip_files,
             "rows_added": len(new_df),
-            "total_rows": len(merged_df)
+            "total_rows": len(merged_df),
+            "rows_before": len(old_df) if old_df is not None else 0,
+            "added_period": _period(new_df),
+            "full_period": _period(merged_df),
         }
     
     def update_all(self, date_from: str = None, date_to: str = None,
@@ -210,6 +230,8 @@ def main():
     parser.add_argument("--overwrite", action="store_true",
                         help="Overwrite already-collected rows with freshly downloaded "
                              "values on key collision (default: keep existing rows)")
+    parser.add_argument("--summary-file", type=str,
+                        help="Write a JSON summary of the run to this path")
 
     args = parser.parse_args()
     
@@ -237,6 +259,19 @@ def main():
         )
     
     print(f"\nResult: {result}")
+
+    if args.summary_file:
+        if args.type == "all":
+            summary = {"version": result["version"],
+                       "income": result["income"], "expense": result["expense"]}
+        else:
+            summary = {"version": result.get("version"), args.type: result}
+        for part in ("income", "expense"):
+            if part in summary:
+                summary[part] = {k: v for k, v in summary[part].items()
+                                 if k not in ("files", "zip_files")}
+        with open(args.summary_file, "w", encoding="utf-8") as f:
+            json.dump(summary, f, ensure_ascii=False)
 
 
 if __name__ == "__main__":
